@@ -1,0 +1,97 @@
+name: Build MoodMusic APK
+
+on:
+  push:
+    branches: [main, master, principal]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Extraire et compiler MoodMusic
+    runs-on: ubuntu-latest
+    steps:
+      - name: Recuperer le depot
+        uses: actions/checkout@v4
+
+      - name: Installer Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Installer Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Installer unzip
+        run: sudo apt-get update && sudo apt-get install -y unzip
+
+      - name: Trouver et extraire le projet
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f package.json ] && [ -f capacitor.config.json ]; then
+            PROJECT_DIR="$GITHUB_WORKSPACE"
+          else
+            ZIP="$(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -iname '*.zip' -print -quit)"
+            if [ -z "$ZIP" ]; then
+              echo 'ERREUR : aucun package.json à la racine et aucun ZIP à extraire.'
+              ls -lah "$GITHUB_WORKSPACE"
+              exit 1
+            fi
+            echo "Archive détectée : $(basename "$ZIP")"
+            unzip -t "$ZIP"
+            mkdir -p "$GITHUB_WORKSPACE/_extracted"
+            unzip -o "$ZIP" -d "$GITHUB_WORKSPACE/_extracted"
+            PACKAGE="$(find "$GITHUB_WORKSPACE/_extracted" -type f -name package.json -print -quit)"
+            if [ -z "$PACKAGE" ]; then
+              echo 'ERREUR : package.json absent de l’archive.'
+              find "$GITHUB_WORKSPACE/_extracted" -maxdepth 4 -type f | head -150
+              exit 1
+            fi
+            PROJECT_DIR="$(dirname "$PACKAGE")"
+          fi
+          test -f "$PROJECT_DIR/capacitor.config.json"
+          test -f "$PROJECT_DIR/www/index.html"
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Projet retenu : $PROJECT_DIR"
+          ls -lah "$PROJECT_DIR"
+
+      - name: Installer les dependances
+        run: npm install --no-audit --no-fund
+        working-directory: ${{ env.PROJECT_DIR }}
+
+      - name: Verifier les fichiers web
+        run: npm run build
+        working-directory: ${{ env.PROJECT_DIR }}
+
+      - name: Ajouter et synchroniser Android
+        shell: bash
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          if [ ! -d android ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Compiler l'APK debug
+        shell: bash
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -euo pipefail
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Publier l'APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoodMusic-APK
+          path: ${{ env.PROJECT_DIR }}/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
